@@ -6,6 +6,7 @@ shapes to the camelCase contract, not the clients themselves (already covered by
 tests/moxfield and tests/edhrec).
 """
 
+import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
@@ -24,12 +25,15 @@ class FakeMoxfield:
 
 
 class FakeEDHRec:
-    def __init__(self, result):
+    def __init__(self, result=None, raises=None):
         self.result = result
+        self.raises = raises
         self.calls = []
 
     async def get_commander_recommendations(self, commander_name, theme=None, budget=None):
         self.calls.append((commander_name, theme, budget))
+        if self.raises:
+            raise self.raises
         return self.result
 
 
@@ -216,3 +220,79 @@ def test_rest_routes_are_mounted_alongside_mcp():
     assert "/api/health" in paths
     assert "/api/deck/{deck_id}" in paths
     assert "/api/recommendations/{commander:path}" in paths
+
+
+# ── hardening ──────────────────────────────────────────────────────────────────
+
+def _status_error(code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://json.edhrec.com/pages/commanders/x.json")
+    return httpx.HTTPStatusError(
+        f"{code}", request=request, response=httpx.Response(code, request=request)
+    )
+
+
+def test_upstream_error_is_502_not_500():
+    # EDHREC's client swallows 404 and lets everything else through; unhandled that
+    # is a 500 with a traceback on a public endpoint.
+    fake = FakeEDHRec(raises=_status_error(403))
+    response = client(edhrec=fake).get("/api/recommendations/Anyone")
+
+    assert response.status_code == 502
+    body = response.json()
+    assert body["error"] == "upstream_unavailable"
+    assert body["service"] == "edhrec"
+    assert body["upstreamStatus"] == 403
+
+
+def test_upstream_error_body_is_not_echoed_back():
+    fake = FakeEDHRec(raises=_status_error(403))
+    body = client(edhrec=fake).get("/api/recommendations/Anyone").text
+    # The endpoint is public; upstream messages can echo the request back.
+    assert "edhrec.com" not in body
+    assert "Traceback" not in body
+
+
+def test_upstream_connection_error_is_502():
+    fake = FakeEDHRec(raises=httpx.ConnectError("no route to host"))
+    assert client(edhrec=fake).get("/api/recommendations/Anyone").status_code == 502
+
+
+def test_empty_commander_is_rejected_without_calling_upstream():
+    fake = FakeEDHRec(RECOMMENDATIONS)
+    response = client(edhrec=fake).get("/api/recommendations/")
+
+    assert response.status_code == 400
+    assert fake.calls == [], "an empty name must not reach EDHREC"
+
+
+def test_whitespace_commander_is_rejected():
+    fake = FakeEDHRec(RECOMMENDATIONS)
+    assert client(edhrec=fake).get("/api/recommendations/%20%20").status_code == 400
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "probe",
+    ["../../etc/passwd", "../../../secrets.json", "a/../../b", "http://evil.com/x"],
+)
+def test_traversal_payloads_cannot_escape_the_edhrec_path(probe):
+    # _to_slug strips everything outside [a-z0-9\s-], so these cannot climb the path.
+    from scryfallmcp.edhrec.client import _to_slug
+
+    slug = _to_slug(probe)
+    assert "/" not in slug and ".." not in slug
+
+
+def test_deck_traversal_payloads_are_rejected_by_the_id_guard():
+    from scryfallmcp.moxfield.client import _VALID_ID_RE
+
+    for probe in ["../../admin", "a/b", "..", "%2e%2e", "abc?x=1"]:
+        assert not _VALID_ID_RE.match(probe), probe
+
+
+def test_empty_deck_id_is_rejected():
+    fake = FakeMoxfield(DECK)
+    response = client(moxfield=fake).get("/api/deck/ ")
+
+    assert response.status_code == 400
+    assert fake.calls == []

@@ -14,12 +14,40 @@ consumes. That differs from the snake_case the MCP tools return, deliberately: t
 tools' shapes are already depended on by Claude clients and are not changed here.
 """
 
+import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 # Boards Moxfield returns that make up the deck proper.
 _DECK_BOARDS = ("mainboard", "sideboard", "commanders", "companions")
+
+# Moxfield goes through curl_cffi, which raises its own error types rather than
+# httpx's, so both families are caught. Flat tuple: `except (A, ())` is a TypeError.
+_UPSTREAM_ERRORS: tuple[type[BaseException], ...] = (httpx.HTTPError,)
+try:  # pragma: no cover - depends on the installed curl_cffi
+    from curl_cffi.requests.exceptions import RequestException as _CurlError
+
+    _UPSTREAM_ERRORS = (*_UPSTREAM_ERRORS, _CurlError)
+except Exception:  # pragma: no cover
+    pass
+
+
+def _upstream_failure(service: str, error: Exception) -> JSONResponse:
+    """A failure at a third party is a 502, not our 500.
+
+    The message is deliberately generic: upstream error bodies can echo the request
+    back, and this endpoint is public.
+    """
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return JSONResponse(
+        {
+            "error": "upstream_unavailable",
+            "service": service,
+            "upstreamStatus": status,
+        },
+        status_code=502,
+    )
 
 
 def _entry(card: dict) -> dict:
@@ -76,11 +104,16 @@ def build_routes(*, moxfield, edhrec) -> list[Route]:
         return JSONResponse({"status": "ok"})
 
     async def deck(request: Request) -> JSONResponse:
-        deck_id = request.path_params["deck_id"]
+        deck_id = request.path_params["deck_id"].strip()
+        if not deck_id:
+            return JSONResponse({"error": "deck id is required"}, status_code=400)
 
         # Enrichment costs a Scryfall round trip per deck and this contract exposes
         # none of it; the caller resolves cards itself.
-        result = await moxfield.get_deck(deck_id, enrich_with_scryfall=False)
+        try:
+            result = await moxfield.get_deck(deck_id, enrich_with_scryfall=False)
+        except _UPSTREAM_ERRORS as e:
+            return _upstream_failure("moxfield", e)
 
         if "error" in result:
             status = 404 if result["error"] in ("deck not found", "invalid deck id") else 502
@@ -89,11 +122,22 @@ def build_routes(*, moxfield, edhrec) -> list[Route]:
         return JSONResponse(_deck_response(result))
 
     async def recommendations(request: Request) -> JSONResponse:
-        commander = request.path_params["commander"]
+        commander = request.path_params["commander"].strip().strip("/")
+        # Guard before the call: an empty name slugs to "" and would still send a
+        # request upstream, which EDHREC answers 200 with nothing useful.
+        if not commander:
+            return JSONResponse({"error": "commander name is required"}, status_code=400)
+
         theme = request.query_params.get("theme")
         budget = request.query_params.get("budget")
 
-        result = await edhrec.get_commander_recommendations(commander, theme=theme, budget=budget)
+        # EDHREC's client swallows 404 but lets every other status through. Unhandled,
+        # any upstream hiccup surfaces as a 500 with a traceback; a 502 is both the
+        # honest status and the one that does not look like our own bug.
+        try:
+            result = await edhrec.get_commander_recommendations(commander, theme=theme, budget=budget)
+        except _UPSTREAM_ERRORS as e:
+            return _upstream_failure("edhrec", e)
 
         if isinstance(result, dict):
             error = result.get("error", "unknown_error")
