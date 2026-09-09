@@ -7,11 +7,15 @@ name = "scryfallmcp"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp[cli]",
-    "httpx",
-    "curl_cffi>=0.13",
-    "tenacity",
-    "python-dotenv",
+    # Pinned below 2.0 on purpose: mcp 2.x renamed FastMCP to MCPServer and dropped
+    # mcp.server.fastmcp, which server.py imports. The Docker build installs from
+    # this file, so an unpinned range here is what reaches production - not
+    # requirements.txt. Migrating to MCPServer is the way off this pin.
+    "mcp[cli]>=1.27,<2",
+    "httpx>=0.28,<1",
+    "curl_cffi>=0.13,<1",
+    "tenacity>=9,<10",
+    "python-dotenv>=1.2,<2",
 ]
 
 [project.optional-dependencies]
