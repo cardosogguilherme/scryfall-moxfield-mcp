@@ -7,6 +7,7 @@ from scryfallmcp.moxfield.auth import CredentialManager
 from scryfallmcp.edhrec.client import EDHRecClient
 from scryfallmcp.commander_spellbook.client import CommanderSpellbookClient
 from scryfallmcp.rulings.client import RulingsClient
+from scryfallmcp.rest import build_routes
 
 # DNS-rebinding protection guards localhost servers; disable it so the public
 # Render deployment accepts its external Host header (e.g. *.onrender.com).
@@ -272,6 +273,10 @@ async def admin_action(
 
 # Module-level ASGI app for Streamable-HTTP deployment (mounted at /mcp).
 http_app = mcp.streamable_http_app()
+
+# Plain REST routes over the same handlers, for callers that are not MCP clients.
+# Appended to the existing router so /mcp is untouched.
+http_app.router.routes.extend(build_routes(moxfield=_moxfield, edhrec=_edhrec))
 
 
 def main():

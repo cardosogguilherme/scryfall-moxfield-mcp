@@ -238,10 +238,15 @@ class MoxfieldClient:
     def _parse_deck(self, raw: dict) -> dict:
         """Convert raw Moxfield deck response into our unified deck object."""
         def parse_board(board_data: dict) -> list[dict]:
+            # set/cn come along because a Universes Beyond reskin prints a flavour
+            # name that is not an Oracle name; without the printing a consumer
+            # cannot resolve it against Scryfall at all.
             return [
                 {
                     "name": entry.get("card", {}).get("name"),
                     "quantity": entry.get("quantity", 0),
+                    "set": entry.get("card", {}).get("set"),
+                    "cn": entry.get("card", {}).get("cn"),
                 }
                 for entry in board_data.values()
             ]

@@ -127,6 +127,43 @@ Portainer will build the image and start the container. You can redeploy after p
 
 ---
 
+## REST API (non-MCP callers)
+
+Alongside the MCP endpoint at `/mcp`, the same server exposes plain REST routes for
+callers that are not MCP clients:
+
+```
+GET /api/health                       -> {"status": "ok"}
+GET /api/deck/{deck_id}               -> deck with commanders and board lists
+GET /api/recommendations/{commander}  -> EDHREC recommendations grouped by category
+                                         (optional ?theme= and ?budget=)
+```
+
+Same handlers as the corresponding MCP tools, different transport — `scryfallmcp/rest.py`
+delegates to the same client objects, so there is no second implementation to keep in
+step.
+
+```bash
+curl localhost:8000/api/health
+curl "localhost:8000/api/deck/DeSmcFVDR0C0K1JOSPuQqQ"
+curl "localhost:8000/api/recommendations/Prosper,%20Tome-Bound"
+```
+
+Two differences from the MCP tools, both deliberate:
+
+- **Responses are camelCase.** The MCP tools' snake_case shapes are already depended on
+  by Claude clients and are unchanged.
+- **`/api/deck` skips Scryfall enrichment.** This contract exposes none of those
+  fields, and the caller resolves cards itself.
+
+Deck entries carry `set` and `collectorNumber` when Moxfield knows them. That matters
+more than it looks: a Universes Beyond reskin prints a flavour name that is not an
+Oracle name — "Minas Morgul (LTC) 360" is Cabal Coffers — so a consumer holding only the
+name cannot resolve it against Scryfall.
+
+These routes sit on the same unauthenticated surface as `/mcp`; see the note under
+Render deployment.
+
 ## Render (public HTTP deployment)
 
 The server can be deployed to Render as a public Streamable-HTTP endpoint so it can be added to **claude.ai** as a custom connector (no local install needed). After deploying, your endpoint is:
