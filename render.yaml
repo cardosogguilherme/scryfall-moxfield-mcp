@@ -1,5 +1,9 @@
 services:
   - type: web
+    # Render serves this at https://<name>.onrender.com, so whatever name is
+    # committed here IS the public URL of the deployment. This repo is public
+    # and the endpoint is unauthenticated - keep the real service name out of
+    # git and set it in the Render dashboard instead.
     name: your-service-name
     runtime: python
     plan: free
