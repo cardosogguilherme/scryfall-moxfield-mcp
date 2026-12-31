@@ -55,6 +55,7 @@ _VALID_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # Bounds to keep a single call from requesting oversized pages / queries.
 _MAX_QUERY_LEN = 300
 _MAX_PAGE_SIZE = 50
+_MAX_USER_DECK_PAGES = 10
 
 # Moxfield's format vocabulary is larger than we can verify by probing (the API
 # rate-limits with HTTP 429 well before the list is exhausted), so `fmt` is
@@ -220,20 +221,29 @@ class MoxfieldClient:
         query_lower = (name_query or "").lower()
         return [d for d in decks if query_lower in (d.get("name") or "").lower()]
 
-    async def get_user_decks(
-        self, username: str, page: int = 1, page_size: int = 50
-    ) -> list[dict]:
-        """List a user's public decks via the search endpoint (works unauthenticated)."""
+    async def get_user_decks(self, username: str) -> list[dict]:
+        """List a user's public decks via the search endpoint (works unauthenticated).
+
+        Follows pagination up to _MAX_USER_DECK_PAGES (500 decks).
+        """
         username = (username or "")[:_MAX_QUERY_LEN]
         if not _VALID_ID_RE.match(username):
             return []
-        data = await self._get(
-            "/v2/decks/search",
-            authorUserNames=username,
-            pageNumber=_clamp_page(page),
-            pageSize=_clamp_page_size(page_size, 50),
-        )
-        return [self._summarize_deck(d) for d in data.get("data", [])]
+        # Keyed by id: a deck updated mid-listing can appear on two pages.
+        decks: dict[str, dict] = {}
+        for page in range(1, _MAX_USER_DECK_PAGES + 1):
+            data = await self._get(
+                "/v2/decks/search",
+                authorUserNames=username,
+                pageNumber=page,
+                pageSize=_MAX_PAGE_SIZE,
+            )
+            for raw in data.get("data", []):
+                deck = self._summarize_deck(raw)
+                decks.setdefault(deck["id"], deck)
+            if page >= (data.get("totalPages") or 1):
+                break
+        return list(decks.values())
 
     def _parse_deck(self, raw: dict) -> dict:
         """Convert raw Moxfield deck response into our unified deck object."""
