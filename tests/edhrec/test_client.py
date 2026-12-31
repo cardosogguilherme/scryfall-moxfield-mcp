@@ -133,3 +133,58 @@ async def test_get_card_top_commanders_not_found(client):
     )
     result = await client.get_card_top_commanders("Lightning Bolt")
     assert result == {"error": "card_not_found", "query": "Lightning Bolt"}
+
+
+def _cardview(name, num_decks, potential_decks):
+    # Card pages carry no "inclusion" or "synergy" on commander entries.
+    return {"name": name, "num_decks": num_decks, "potential_decks": potential_decks}
+
+
+def _card_page(*cardlists):
+    return {"container": {"json_dict": {"cardlists": list(cardlists)}}}
+
+
+NEW_COMMANDERS = {
+    "header": "New Commanders",
+    "tag": "newcommanders",
+    "cardviews": [_cardview("New One", 100, 1000), _cardview("Atraxa, Grand Unifier", 1, 2)],
+}
+TOP_COMMANDERS = {
+    "header": "Top Commanders",
+    "tag": "topcommanders",
+    "cardviews": [_cardview("Atraxa, Grand Unifier", 6905, 18058)],
+}
+TOP_CARDS = {
+    "header": "Top Cards",
+    "tag": "topcards",
+    "cardviews": [_cardview("Sol Ring", 900, 1000)],
+}
+
+
+async def _top_commanders(client, page):
+    respx.get(f"{EDHREC_BASE}/cards/elesh-norn-mother-of-machines.json").mock(
+        return_value=httpx.Response(200, json=page)
+    )
+    return await client.get_card_top_commanders("Elesh Norn, Mother of Machines")
+
+
+@respx.mock
+async def test_get_card_top_commanders_reads_cardlists(client):
+    # EDHREC lists "New Commanders" first; top ones must still lead, without duplicates.
+    result = await _top_commanders(client, _card_page(NEW_COMMANDERS, TOP_COMMANDERS, TOP_CARDS))
+    assert [(c["name"], c["inclusion_percent"], c["is_new"]) for c in result] == [
+        ("Atraxa, Grand Unifier", 38.2, False),
+        ("New One", 10.0, True),
+    ]
+    assert result[0]["num_decks"] == 6905
+
+
+@respx.mock
+async def test_get_card_top_commanders_without_new_section(client):
+    result = await _top_commanders(client, _card_page(TOP_COMMANDERS, TOP_CARDS))
+    assert [c["name"] for c in result] == ["Atraxa, Grand Unifier"]
+
+
+@respx.mock
+async def test_get_card_top_commanders_no_commander_sections(client):
+    assert await _top_commanders(client, _card_page(TOP_CARDS)) == []

@@ -113,7 +113,7 @@ class EDHRecClient:
         ]
 
     async def get_card_top_commanders(self, card_name: str) -> list[dict] | dict:
-        """Return commanders that most frequently run this card."""
+        """Return commanders that most frequently run this card, then recent ones (is_new)."""
         slug = _to_slug(card_name)
         try:
             data = await self._get(f"/cards/{slug}.json")
@@ -122,31 +122,23 @@ class EDHRecClient:
                 return {"error": "card_not_found", "query": card_name}
             raise
 
-        # The card page has a "commanders" section in its cardlists or a dedicated field
-        card_data = (
-            data.get("container", {}).get("json_dict", {})
-            or data
+        cardlists = (
+            data.get("container", {}).get("json_dict", {}).get("cardlists")
+            or data.get("cardlists")
+            or []
         )
-        commanders = card_data.get("commanders") or card_data.get("topcommanders") or []
+        by_tag = {cl.get("tag"): cl.get("cardviews") or [] for cl in cardlists}
 
-        if isinstance(commanders, list):
-            return [
-                {
-                    "name": c.get("name"),
-                    "inclusion_percent": c.get("inclusion"),
-                    "num_decks": c.get("num_decks"),
-                }
-                for c in commanders
-            ]
-
-        # Fall back to cardlists if dedicated commanders list not present
-        cardlists = card_data.get("cardlists") or []
-        for cl in cardlists:
-            header = (cl.get("header") or "").lower()
-            if "commander" in header:
-                return [_parse_cardview(cv) for cv in cl.get("cardviews", [])]
-
-        return []
+        # "New Commanders" precedes "Top Commanders" on the page, so select by tag, not order.
+        result = []
+        seen = set()
+        for tag, is_new in (("topcommanders", False), ("newcommanders", True)):
+            for cv in by_tag.get(tag, []):
+                if cv.get("name") in seen:
+                    continue
+                seen.add(cv.get("name"))
+                result.append({**_parse_cardview(cv), "is_new": is_new})
+        return result
 
     async def get_average_deck(
         self, commander_name: str, theme: str | None = None

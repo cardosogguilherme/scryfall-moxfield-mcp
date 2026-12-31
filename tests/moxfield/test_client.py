@@ -519,3 +519,39 @@ async def test_close_supports_httpx_client():
     await client.close()
 
     httpx_shaped.aclose.assert_awaited_once()
+
+
+# --- get_user_decks pagination -------------------------------------------------
+
+def _mock_deck_pages(pages, total_pages):
+    def respond(request):
+        number = int(request.url.params["pageNumber"])
+        ids = pages.get(number, [])
+        return httpx.Response(200, json={
+            "pageNumber": number,
+            "totalPages": total_pages,
+            "data": [{"publicId": i, "name": f"Deck {i}"} for i in ids],
+        })
+    return respx.get(f"{MOXFIELD_API}/v2/decks/search").mock(side_effect=respond)
+
+
+@respx.mock
+async def test_get_user_decks_follows_all_pages(client):
+    # "b" repeats: a deck updated mid-listing can shift onto the next page.
+    route = _mock_deck_pages({1: ["a", "b"], 2: ["b", "c"]}, total_pages=2)
+    result = await client.get_user_decks("johndoe")
+    assert [d["id"] for d in result] == ["a", "b", "c"]
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_find_deck_searches_beyond_first_page(client):
+    _mock_deck_pages({1: ["a"], 2: ["z"]}, total_pages=2)
+    assert [d["id"] for d in await client.find_deck("deck z", "johndoe")] == ["z"]
+
+
+@respx.mock
+async def test_get_user_decks_page_count_is_bounded(client):
+    route = _mock_deck_pages({n: [str(n)] for n in range(1, 100)}, total_pages=99)
+    await client.get_user_decks("johndoe")
+    assert route.call_count == 10
